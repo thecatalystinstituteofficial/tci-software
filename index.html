@@ -1035,7 +1035,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         function listS() {
             const q = $('#q').value.toLowerCase(), b = $('#qb').value, e = $('#qe').value, pd = new Set(db.f.filter(f => f.month == CM).map(f => f.sid));
             const l = db.s.filter(s => (e == 'a' || live(s, CM)) && (!b || s.batch == b) && (s.name + sid(s) + s.phone).toLowerCase().includes(q));
-            $('#sl').innerHTML = `<p><b>${l.length}</b> students | Fee status shown for <b>${mLong(CM)}</b></p>` + TB(['ID', 'Name', "Father", 'Course', BN, 'Fee', 'Adm. Fee', 'Phone', 'Admitted', mn(CM) + ' Fee', ''], l.map(s => `<tr><td>${sid(s)}</td><td>${esc(s.name)}</td><td>${esc(s.father)}</td><td>${esc(s.course || '')}</td><td>${bl(s.batch)}</td><td>${rs(s.fee)}</td><td>${s.adm ? rs(s.adm) : '-'}</td><td>${esc(s.phone)}</td><td>${esc(s.date)}${s.end ? `<br><small>Left from ${mn(s.end)}</small>` : ''}</td><td>${!live(s, CM) ? '-' : feeTag(s, CM)}</td><td class="np">${(() => { const p = db.f.filter(f => f.sid == s.id && f.month == CM).pop(); return p ? `<button class="btn k s" onclick="rcpt(${p.id})">Fee Slip</button> ` : '' })()}<button class="btn y s" onclick="idCard(${s.id})">ID Card</button> ${canMod() ? `<button class="btn k s" onclick="editS(${s.id})">Edit</button> ` + (live(s, CM) ? `<button class="btn s" onclick="delS(${s.id})">Remove</button>` : s.end && s.date.slice(0, 7) < CM ? `<button class="btn y s" onclick="restS(${s.id})">Re-admit</button>` : '') : ''}</td></tr>`), 'No students yet. Use the form above to add one.')
+            $('#sl').innerHTML = `<p><b>${l.length}</b> students | Fee status shown for <b>${mLong(CM)}</b></p>` + TB(['ID', 'Name', "Father", 'Course', BN, 'Fee', 'Adm. Fee', 'Phone', 'Admitted', mn(CM) + ' Fee', ''], l.map(s => `<tr><td>${sid(s)}</td><td>${esc(s.name)}</td><td>${esc(s.father)}</td><td>${esc(s.course || '')}</td><td>${bl(s.batch)}</td><td>${rs(s.fee)}</td><td>${s.adm ? rs(s.adm) : '-'}</td><td>${esc(s.phone)}</td><td>${esc(s.date)}${s.end ? `<br><small>Left - last month ${mn(mAdd(s.end, -1))}</small>` : ''}</td><td>${!live(s, CM) ? '-' : feeTag(s, CM)}</td><td class="np">${(() => { const p = db.f.filter(f => f.sid == s.id && f.month == CM).pop(); return p ? `<button class="btn k s" onclick="rcpt(${p.id})">Fee Slip</button> ` : '' })()}<button class="btn y s" onclick="idCard(${s.id})">ID Card</button> ${canMod() ? `<button class="btn k s" onclick="editS(${s.id})">Edit</button> ` + (live(s, CM) ? `<button class="btn s" onclick="delS(${s.id})">Left</button>${s.date.slice(0, 7) >= CM ? ` <button class="btn k s" onclick="delFull(${s.id})">Delete</button>` : ''}` : s.end && !live(s, CM) ? `<button class="btn y s" onclick="readmit(${s.id})">Re-admission</button>` : '') : ''}</td></tr>`), 'No students yet. Use the form above to add one.')
         }
         function editS(id) { if (!canMod()) return deny(); const s = stu(id); scrollTo(0, 0); $('#sidn').value = id;[['sn', 'name'], ['sf', 'father'], ['sp', 'phone'], ['sc', 'course'], ['sb', 'batch'], ['sfe', 'fee'], ['sadm', 'adm'], ['sd', 'date'], ['sa', 'addr']].forEach(([a, b]) => $('#' + a).value = s[b] || '') }
         function delS(id) {
@@ -1198,9 +1198,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
             const rows = db.t.filter(t => !t.jd || t.jd.slice(0, 7) <= m).map(t => {
                 const c = tPay(t, m), e = c.earned, pd = sum(db.p.filter(x => x.tid == t.id && x.month == m)), r = Math.max(0, e - pd), pv = tDues(t, mAdd(m, -1)).reduce((a, x) => a + x.r, 0); te += e; tp += pd; tv += pv;
                 const st = e == 0 && pd == 0 && pv == 0 ? ['lv', 'Nothing due'] : r + pv == 0 ? ['ok', 'Paid'] : r == 0 ? ['no', 'Previous due'] : pd > 0 ? ['lv', 'Partial'] : ['no', 'Due'];
-                const sr = t.pt == 'h' ? rs(t.rate) + ' / hr' : t.pt == 'p' ? (+t.pct || 0) + '% of ' + rs(c.base) + '<br><small>' + (t.pb == 'e' ? 'full fees' : 'fees collected') + '</small>' : rs(t.sal);
+                const E = effT(t, m), sr = E.pt == 'h' ? rs(E.rate) + ' / hr' : E.pt == 'p' ? (+E.pct || 0) + '% of ' + rs(c.base) + '<br><small>' + (E.pb == 'e' ? 'full fees' : 'fees collected') + '</small>' : rs(E.sal);
                 return `<tr><td>${esc(t.name)}</td><td>${esc(t.role)}</td><td>${esc(t.q || '-')}</td><td>${(t.bt || []).map(bl).join(', ') || '-'}</td><td>${t.pt == 'h' ? 'Hourly' : t.pt == 'p' ? 'Percentage' : 'Fixed'}</td><td>${sr}</td><td><b>${rs(e)}</b></td><td>${rs(pd)}</td><td><b style="color:${r ? '#d62828' : 'inherit'}">${rs(r)}</b></td><td><b style="color:${pv ? '#d62828' : 'inherit'}">${rs(pv)}</b></td><td><span class="tag ${st[0]}">${st[1]}</span></td>
- <td class="np">${r + pv > 0 ? `<button class="btn y s" onclick="payT(${t.id})">Pay</button> ` : ''}<button class="btn k s" onclick="profT(${t.id})">Profile</button>${canMod() ? ` <button class="btn k s" onclick="editT(${t.id})">Edit</button> <button class="btn s" onclick="delT(${t.id})">Delete</button>` : ''}</td></tr>`
+ <td class="np">${r + pv > 0 ? `<button class="btn y s" onclick="payT(${t.id})">Pay</button> ` : ''}<button class="btn k s" onclick="profT(${t.id})">Profile</button>${canMod() ? ` <button class="btn y s" onclick="incT(${t.id})">Increment</button> <button class="btn k s" onclick="editT(${t.id})">Edit</button> <button class="btn s" onclick="delT(${t.id})">Delete</button>` : ''}</td></tr>`
             });
             $('#tl').innerHTML = `<div class="stats"><div class="st"><b>${rs(te)}</b><span>Total earned (${mn(m)})</span></div><div class="st"><b>${rs(tp)}</b><span>Paid for ${mn(m)}</span></div><div class="st"><b>${rs(Math.max(0, te - tp))}</b><span>Remaining (${mn(m)})</span></div><div class="st"><b>${rs(tv)}</b><span>Previous months pending</span></div></div>` + TB(['Name', 'Subject', 'Qualification', BNP, 'Pay Type', 'Salary / Rate', 'Earned (' + mn(m) + ')', 'Paid', 'Remaining', 'Previous Due', 'Status', ''], rows, 'No teachers added yet.')
         }
@@ -1506,8 +1506,15 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
             const eff = Math.max(ds, arr - GRACE), out = tmin(r.out); let end = de; if (out != null) end = end == null ? out : Math.min(out, end);
             return { eff, end, late: Math.max(0, arr - GRACE - ds), mins: end == null ? 0 : Math.max(0, end - eff) }
         }
+        /* pay that applied in month m (increments keep earlier months unchanged) */
+        function effT(t, m) {
+            const h = t.sh; if (!h || !h.length) return t; let e = null; for (const x of h) if (x.m <= m) e = x; if (!e) e = h[0];
+            const c = Object.create(t); c.pt = e.pt || t.pt; c.sal = e.sal; c.rate = e.rate; c.pct = e.pct;
+            if (!t.__k) for (const k of DK) { const d = root.depts[k]; if (d && d.t && d.t.includes(t)) { c.__k = k; break } }
+            return c
+        }
         function tPay(t, m, ta) {
-            ta = ta || tDept(t).ta || {};
+            t = effT(t, m); ta = ta || tDept(t).ta || {};
             let days = 0, mins = 0, late = 0, ab = 0, lv = 0;
             for (const d in ta) {
                 if (!d.startsWith(m)) continue; const r = (ta[d] || {})[t.id]; if (!r) continue;
@@ -14642,7 +14649,7 @@ ${adm ? `<table>${L('Fee Paid Now', rs(f.amt))}${L('Admission Fee', rs(adm))}</t
             (d.f || []).forEach(f => { if (!sn.fo[f.id]) logN(k, 'fee_' + f.id, 'fee', D + ' - Rs ' + (+f.amt || 0).toLocaleString() + ' fee received from ' + stNm(d, f.sid) + ' for ' + mn(f.month) + (f.mode ? ' (' + f.mode + ')' : '')) });
             for (const id in sn.fo) if (!(d.f || []).some(f => f.id == id)) { const f = sn.fo[id]; logN(k, 'fdel_' + uid(), 'del', D + ' - fee payment of Rs ' + (+f.amt || 0).toLocaleString() + ' (' + mn(f.month) + ') was DELETED') }
             /* students */
-            (d.s || []).forEach(s => { if (!sn.so[s.id]) logN(k, 'adm_' + k + '_' + s.id + '_' + uid(), 'adm', D + ' - new admission: ' + s.name + ' (' + bl(s.batch) + ')'); else if (s.end && !sn.so[s.id].end) logN(k, 'srm_' + uid(), 'del', D + ' - ' + s.name + ' removed from ' + mn(s.end)) });
+            (d.s || []).forEach(s => { if (!sn.so[s.id]) logN(k, 'adm_' + k + '_' + s.id + '_' + uid(), 'adm', D + ' - new admission: ' + s.name + ' (' + bl(s.batch) + ')'); else if (s.end && !sn.so[s.id].end) logN(k, 'srm_' + uid(), 'del', D + ' - ' + s.name + ' (' + bl(s.batch) + ') marked as LEFT - last month ' + mn(mAdd(s.end, -1))) });
             for (const id in sn.so) if (!(d.s || []).some(s => s.id == id)) logN(k, 'sdel_' + uid(), 'del', D + ' - student ' + sn.so[id].name + ' was DELETED completely');
             /* expenses */
             (d.x || []).forEach(x => { if (!sn.xo[x.id]) logN(k, 'exp_' + x.id, 'exp', D + ' - expense Rs ' + (+x.amt || 0).toLocaleString() + ' (' + (x.cat || '') + (x.desc ? ': ' + x.desc : '') + ')') });
@@ -15035,6 +15042,78 @@ ${F('Reminder after duty start (minutes)', 'tag', 'number', c.grace, 'min="0"')}
     window.taSave = () => {
         if (ROLE != 'super_admin') return deny(); const g = +$q('#tag').value, a = +$q('#taa').value; if (!(g >= 0) || !(a > g)) return alert('"Mark absent" minutes must be larger than the reminder minutes.');
         XT().CFG_TA = { _x: 1, cfg: 1, on: $q('#tao').value == '1', grace: g, absAfter: a, sun: $q('#tas').value == '1' }; save(); alert('Rule saved.')
+    };
+})();
+
+(function () {
+    'use strict';
+    const { $q, $$, Js, uid } = T4;
+    const unit = pt => pt == 'h' ? 'hourly rate (Rs)' : pt == 'p' ? 'percentage (%)' : 'monthly salary (Rs)';
+    const val = (e) => e.pt == 'h' ? e.rate : e.pt == 'p' ? e.pct : e.sal;
+    const show = e => e.pt == 'h' ? rs(e.rate) + ' / hr' : e.pt == 'p' ? (+e.pct || 0) + '%' : rs(e.sal);
+
+    /* ---------- teacher increment: old months keep the old salary ---------- */
+    function addHist(t, m, oldv, nv, note) {
+        t.sh = t.sh || []; if (!t.sh.length) t.sh.push({ m: '0000-00', pt: oldv.pt || 'f', sal: oldv.sal, rate: oldv.rate, pct: oldv.pct });
+        t.sh = t.sh.filter(x => x.m != m); t.sh.push({ m, pt: nv.pt, sal: nv.sal, rate: nv.rate, pct: nv.pct, note: note || '', by: USER, ts: Date.now() });
+        t.sh.sort((a, b) => a.m < b.m ? -1 : a.m > b.m ? 1 : 0)
+    }
+    window.incT = id => {
+        if (!canMod()) return deny(); const t = db.t.find(x => x.id == id); if (!t) return; const e = effT(t, CM);
+        const hist = (t.sh || []).slice().reverse().map(x => `<tr><td>${x.m == '0000-00' ? 'Before' : mn(x.m)}</td><td>${show(x)}</td><td>${esc(x.note || '')}</td></tr>`).join('');
+        modal(`<div style="min-width:min(440px,88vw)"><h3>Increment - ${esc(t.name)}</h3><p>Current ${unit(e.pt)}: <b>${show(e)}</b></p>
+<div class="grid"><div><label>Effective from month</label><input type="month" id="im" value="${CM}"></div>
+<div><label>Increase by</label><div style="display:flex;gap:6px"><input type="number" id="ii" min="0" step="any" oninput="incCalc()" placeholder="amount"><select id="iu" onchange="incCalc()" style="max-width:80px"><option value="rs">Rs</option><option value="pc">%</option></select></div></div>
+<div><label>New ${unit(e.pt)}</label><input type="number" id="iv" min="0" step="any" value="${val(e) || ''}"></div><div><label>Note (optional)</label><input id="in" placeholder="e.g. yearly increment"></div></div>
+<p class="t4mini" style="margin-top:8px">Months before the effective month keep the old pay. Only the effective month and later months use the new pay.</p>
+<div class="btns"><button class="btn" onclick="incSave(${t.id})">Save Increment</button></div>
+${hist ? '<h4>Pay history</h4>' + TB(['From', 'Pay', 'Note'], [hist]) : ''}</div>`, false)
+    };
+    window.incCalc = () => { const t = +$q('#ii').value || 0, u = $q('#iu').value; const id = window._incId; const base = +$q('#iv').dataset.b; $q('#iv').value = base ? Math.round(u == 'pc' ? base * (1 + t / 100) : base + t) : $q('#iv').value };
+    const _inc = window.incT; window.incT = function (id) { _inc(id); const t = db.t.find(x => x.id == id), e = effT(t, CM); const el = $q('#iv'); if (el) el.dataset.b = val(e) || 0; window._incId = id };
+    window.incSave = id => {
+        const t = db.t.find(x => x.id == id), m = $q('#im').value, v = +$q('#iv').value; if (!m) return alert('Choose the effective month.'); if (!(v >= 0) || $q('#iv').value === '') return alert('Enter the new amount.');
+        if (t.pt == 'p' && v > 100) return alert('Percentage cannot be more than 100.');
+        const old = effT(t, m), oldv = { pt: t.pt || 'f', sal: t.sal, rate: t.rate, pct: t.pct }, nv = { pt: old.pt || 'f', sal: old.sal, rate: old.rate, pct: old.pct };
+        if (nv.pt == 'h') nv.rate = String(v); else if (nv.pt == 'p') nv.pct = String(v); else nv.sal = String(v);
+        if (val(old) == v && (t.sh || []).length == 0) return alert('The new amount is the same as the current one.');
+        addHist(t, m, oldv, nv, $q('#in').value.trim());
+        const last = t.sh[t.sh.length - 1]; t.pt = last.pt; t.sal = last.sal; t.rate = last.rate; t.pct = last.pct;
+        T4.logN(root.cur, 'inc_' + uid(), 'sal', DEPT + ' - pay increment for ' + t.name + ': ' + show(old) + ' to ' + show(nv) + ' from ' + mn(m));
+        save(); closeM(); listT()
+    };
+    /* editing the pay in the normal Edit form also keeps previous months safe */
+    const _saveT = window.saveT;
+    window.saveT = function (e) {
+        const id = $q('#tid').value, t = id ? db.t.find(x => x.id == id) : null; if (!t) return _saveT(e);
+        const pt = $q('#tpt').value, nv = { pt, sal: pt == 'f' ? $q('#ts').value : '', rate: pt == 'h' ? $q('#trt').value : '', pct: pt == 'p' ? $q('#tpc').value : '' };
+        const oldv = { pt: t.pt || 'f', sal: t.sal, rate: t.rate, pct: t.pct };
+        const changed = nv.pt != oldv.pt || String(nv.sal || '') != String(oldv.sal || '') || String(nv.rate || '') != String(oldv.rate || '') || String(nv.pct || '') != String(oldv.pct || '');
+        if (changed && canMod() && !confirm('The pay of ' + t.name + ' is changing.\n\nOK = new pay applies from ' + mLong(CM) + ' onwards. Earlier months keep the old pay.\nCancel = do not save.\n\n(To start the new pay from another month, use the Increment button.)')) { e.preventDefault(); return }
+        const r = _saveT(e);
+        if (changed && String(t.sal || '') == String(nv.sal || '') && String(t.rate || '') == String(nv.rate || '') && String(t.pct || '') == String(nv.pct || '') && t.pt == nv.pt) {
+            addHist(t, CM, oldv, nv, 'Edited'); save()
+        }
+        return r
+    };
+
+    /* ---------- student LEFT: stays in this month, gone from next month ---------- */
+    window.delS = id => {
+        if (!canMod()) return deny(); const s = stu(id); if (!s) return; const am = s.date.slice(0, 7), base = CM < am ? am : CM, nm = mAdd(base, 1);
+        if (!confirm(s.name + ' has left?\n\n' + s.name + ' stays in ' + mLong(base) + ' and all earlier months, and will NOT appear from ' + mLong(nm) + ' onwards. Old fee and attendance records are kept.\n\nIf the student comes back later, add him again as a new admission.')) return;
+        s.end = nm; s.left = today(); for (const k in db.a) if (k.slice(0, 7) >= nm && db.a[k]) delete db.a[k][id]; save(); listS()
+    };
+    window.delFull = id => {
+        if (!canMod()) return deny(); const s = stu(id); if (!s) return;
+        if (!confirm('DELETE ' + s.name + ' completely?\n\nUse this only for a wrong entry. All his fee and attendance records will be erased from every month.\nIf he simply left the institute, use the Left button instead.')) return;
+        db.s = db.s.filter(x => x.id != id); db.f = db.f.filter(f => f.sid != id); for (const k in db.a) delete db.a[k][id]; save(); listS()
+    };
+    window.readmit = id => {
+        const s = stu(id); if (!s) return; scrollTo(0, 0); $q('#sidn').value = '';
+        [['sn', 'name'], ['sf', 'father'], ['sp', 'phone'], ['sc', 'course'], ['sb', 'batch'], ['sfe', 'fee'], ['sa', 'addr']].forEach(([a, b]) => { const el = $q('#' + a); if (el) el.value = s[b] || '' });
+        const sa = $q('#sadm'); if (sa) sa.value = ''; const sd = $q('#sd'); if (sd) sd.value = CM == today().slice(0, 7) ? today() : dIn(CM);
+        const p2 = $q('#sph2'); if (p2) p2.value = s.phone2 || '';
+        T4.toast('New admission', 'Details of ' + s.name + ' are filled in. Check them and press Save to admit again as a new student.')
     };
 })();
 
