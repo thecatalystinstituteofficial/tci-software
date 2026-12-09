@@ -930,9 +930,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         const bl = b => { if (!/^\d+-\d+$/.test(b)) return b; const [a, c] = b.split('-'); return a + ':00 - ' + c + ':00 PM' };
         function applyCfg() { const c = db.cfg; B = c.b; BO = B.map(b => [b, bl(b)]); const co = root.cur == 'coach'; BN = co ? 'Class' : 'Batch'; BT = co ? 'Class' : 'Batch Timing'; BNP = co ? 'Classes' : 'Batches'; BTP = co ? 'Classes' : 'Batch Timings'; BA = [['', 'All ' + BNP], ...BO]; COURSES = c.c; EXC = c.e }
         let UI = {}; try { UI = JSON.parse(localStorage.getItem('cms_ui')) || {} } catch (e) { }
-        let root = { cur: UI.cur || 'comp', cm: UI.cm || '', gx: [], ow: [], depts: {} };
+        let root = { cur: UI.cur || 'comp', cm: UI.cm || '', gx: [], ow: [], cl: {}, depts: {} };
         function norm() {
-            root.gx = root.gx || []; root.ow = root.ow || []; if (!DK.includes(root.cur)) root.cur = DK[0] || 'comp';
+            root.gx = root.gx || []; root.ow = root.ow || []; root.cl = root.cl || {}; if (!DK.includes(root.cur)) root.cur = DK[0] || 'comp';
             DK.forEach(k => { const d = Object.assign(DEF(), root.depts[k] || {}); delete d.u; delete d.cm; const used = d.s.length || d.t.length || Object.keys(d.a).length; if (!d.cfg || (!d.cfgv && k != 'comp' && !used && d.cfg.b.join() == LEG.join())) d.cfg = JSON.parse(JSON.stringify(CFG0[k])); d.cfgv = 1; root.depts[k] = d });
             db = root.depts[root.cur]; DEPT = DEPTS[root.cur]; applyCfg()
         }
@@ -956,13 +956,86 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         const paidOf = (id, m) => db.f.filter(f => f.sid == id && f.month == m).reduce((a, f) => a + (+f.amt || 0), 0);
         const owed = (s, m) => Math.max(0, (+s.fee || 0) - paidOf(s.id, m));
         const feeTag = (s, m) => { const p = paidOf(s.id, m), o = owed(s, m); return o == 0 ? '<span class="tag ok">Paid</span>' : p > 0 ? `<span class="tag lv">Partial - ${rs(o)} left</span>` : '<span class="tag no">Due</span>' };
+        /* ===== MONTH CLOSING + CASH BASIS =====
+           Money is counted in the month it was REALLY received / paid (payment date).
+           "Pending" still belongs to the month the fee / salary is FOR. So when an old month is paid now:
+             - the money shows in THIS month (income / salary paid),
+             - the old month's pending goes down.
+           A closed month is locked: nothing dated inside it can be added, changed or deleted. */
+        const fdm = f => String(f.date || '').slice(0, 7) || f.month;
+        const pdm = p => String(p.date || '').slice(0, 7) || p.month;
+        const isMClosed = m => !!(root.cl && root.cl[m]);
+        const canClose = m => m < mon() || (m == mon() && today() == mEnd(m));
+        const lockChk = (d, what) => {
+            const m = String(d || '').slice(0, 7);
+            if (m && isMClosed(m)) { alert(mLong(m) + ' is CLOSED.\n\nA ' + (what || 'entry') + ' dated in a closed month cannot be added, changed or deleted.\nUse a date in an open month' + (ROLE == 'super_admin' ? ', or reopen the month from the Finance page.' : ', or ask the Super Admin to reopen the month.')); return true }
+            return false
+        };
+        function monthSnap(m) {
+            const S = { m, depts: {}, col: 0, colPrev: 0, sal: 0, salPrev: 0, ex: 0, adm: 0, pf: 0, pfn: 0, ps: 0 }, lo = mAdd(m, -47);
+            DK.forEach(k => {
+                const d = root.depts[k]; if (!d) return;
+                const paid = {}; d.f.forEach(f => { const q = f.sid + '|' + f.month; paid[q] = (paid[q] || 0) + (+f.amt || 0) });
+                const o = {
+                    col: sum(d.f.filter(f => fdm(f) == m)), colPrev: sum(d.f.filter(f => fdm(f) == m && f.month < m)),
+                    sal: sum(d.p.filter(p => pdm(p) == m)), salPrev: sum(d.p.filter(p => pdm(p) == m && p.month < m)),
+                    ex: sum(d.x.filter(x => String(x.date).startsWith(m))),
+                    adm: d.s.filter(z => z.adm && z.date.startsWith(m)).reduce((a, z) => a + +z.adm, 0), pf: 0, pfn: 0, ps: 0
+                };
+                d.s.forEach(z => { let any = false, a = z.date.slice(0, 7); if (a < lo) a = lo; months(a, m).forEach(mm => { if (!live(z, mm)) return; const r = Math.max(0, (+z.fee || 0) - (paid[z.id + '|' + mm] || 0)); if (r > 0) { o.pf += r; any = true } }); if (any) o.pfn++ });
+                d.t.forEach(t => { o.ps += tDues(t, m, d).reduce((a, x) => a + x.r, 0) });
+                S.depts[k] = o; ['col', 'colPrev', 'sal', 'salPrev', 'ex', 'adm', 'pf', 'pfn', 'ps'].forEach(p => S[p] += o[p])
+            });
+            const inM = x => String(x.date).startsWith(m);
+            S.gx = sum(root.gx.filter(inM)); S.oin = sum(root.ow.filter(x => x.type == 'in' && inM(x))); S.oout = sum(root.ow.filter(x => x.type == 'out' && inM(x)));
+            S.net = S.col - S.sal - S.ex - S.gx + S.oin; S.fin = S.net + S.adm - S.oout;
+            return S
+        }
+        function closeMonth(m) {
+            if (ROLE == 'teacher') return deny(); if (isMClosed(m)) return;
+            if (!canClose(m)) return alert(mLong(m) + ' cannot be closed yet.\n\nA month can be closed after it has ended (or on its last day).');
+            const S = monthSnap(m), D = DK.filter(k => S.depts[k]);
+            const cell = (v, pv) => `${rs(v)}${pv ? '<br><small style="color:#555">incl. previous months ' + rs(pv) + '</small>' : ''}`;
+            const rows = D.map(k => { const o = S.depts[k]; return `<tr><td>${DEPTS[k]}</td><td>${cell(o.col, o.colPrev)}</td><td>${cell(o.sal, o.salPrev)}</td><td>${rs(o.ex)}</td><td>${rs(o.pf)}</td><td>${rs(o.ps)}</td></tr>` });
+            rows.push(`<tr><td><b>TOTAL</b></td><td><b>${cell(S.col, S.colPrev)}</b></td><td><b>${cell(S.sal, S.salPrev)}</b></td><td><b>${rs(S.ex)}</b></td><td><b>${rs(S.pf)}</b></td><td><b>${rs(S.ps)}</b></td></tr>`);
+            modal(`<div style="width:760px;max-width:100%;color:#111;font-size:13px"><h3 style="margin-top:0">Close ${mLong(m)}?</h3>
+${TB(['Department', 'Fees received', 'Salaries paid', 'Expenses', 'Pending fees', 'Pending salary'], rows)}
+<p>Institute expenses: <b>${rs(S.gx)}</b> | Owner put in: <b>${rs(S.oin)}</b> | Owner took: <b>${rs(S.oout)}</b><br>Net Profit: <b>${rs(S.net)}</b> | Admission fees: <b>${rs(S.adm)}</b> | Final Balance: <b>${rs(S.fin)}</b></p>
+<ul style="margin:8px 0 10px 18px;padding:0;line-height:1.6">
+<li>Fees and salaries are counted in the month the money was <b>received / paid</b>. Previous-month money received or paid during ${mLong(m)} is already included above.</li>
+<li>After closing, nothing dated in ${mLong(m)} can be added, changed or deleted (fees, salaries, expenses, admissions, institute and owner entries).</li>
+<li>The pending fees (<b>${rs(S.pf)}</b>) and pending salaries (<b>${rs(S.ps)}</b>) stay pending and move to the next months as "Previous months pending". When they are collected / paid later, the money is counted in the month it is received / paid, and the old month's pending goes down.</li>
+<li>Only the Super Admin can reopen a closed month.</li></ul>
+<div class="btns"><button class="btn" onclick="confirmClose('${m}')">Yes, Close ${mLong(m)}</button></div></div>`, false)
+        }
+        function confirmClose(m) {
+            if (ROLE == 'teacher') return deny(); if (isMClosed(m) || !canClose(m)) return;
+            root.cl = root.cl || {}; root.cl[m] = { at: Date.now(), d: today(), by: USER, s: monthSnap(m) }; save(); closeM(); go(CK)
+        }
+        function reopenMonth(m) {
+            if (ROLE != 'super_admin') return alert('Only the Super Admin can reopen a closed month.');
+            if (!isMClosed(m)) return; if (!confirm('Reopen ' + mLong(m) + '?\n\nEntries dated in this month can be added, changed and deleted again. Close the month again when you are done.')) return;
+            delete root.cl[m]; save(); go(CK)
+        }
+        function drawClose() {
+            const el = $('#clb'); if (!el) return; const m = CM, c = root.cl && root.cl[m];
+            if (CK == 'ifin' && IP != 'm') { el.innerHTML = '<span class="hint">To close a month, choose Period: Selected month.</span>'; return }
+            el.innerHTML = c ? `<span class="tag no">&#128274; ${mLong(m)} CLOSED</span> <small>on ${esc(c.d || '')} by ${esc(c.by || '')}</small>` + (ROLE == 'super_admin' ? ` <button class="btn k s" onclick="reopenMonth('${m}')">Reopen Month</button>` : '')
+                : ROLE == 'teacher' ? '' : canClose(m) ? `<button class="btn y" onclick="closeMonth('${m}')">&#128274; Close ${mLong(m)}</button> <small style="color:var(--mut)">(closes all departments)</small>` : `<span class="hint">${mLong(m)} can be closed after the month ends.</span>`
+        }
+        /* closing details printed inside the report (k = one department, empty = whole institute) */
+        function closedBlock(m, k) {
+            const c = root.cl && root.cl[m]; if (!c) return '';
+            const s0 = c.s || {}, n0 = monthSnap(m), a = k ? ((s0.depts || {})[k] || {}) : s0, b = k ? (n0.depts[k] || {}) : n0;
+            return `<h4>Month Closing</h4><p><b>${mLong(m)} was CLOSED</b> on ${esc(c.d || '')} by ${esc(c.by || '')}.<br>Carried forward when closed - pending fees: <b>${rs(a.pf)}</b>, pending salaries: <b>${rs(a.ps)}</b>.<br>Still pending today (after later payments) - fees: <b>${rs(b.pf)}</b>, salaries: <b>${rs(b.ps)}</b>.</p>`
+        }
         /* roles: Super Admin = everything, Admin = view + add only (no edit / delete), Teacher = own pages */
         const canMod = () => ROLE == 'super_admin' || ROLE == 'teacher';
         const deny = () => { alert('Only the Super Admin can edit or delete. Your role (Admin) can view and add only.'); return false };
         function bar() {
             const c = mon(), rel = CM == c ? 'Current Month' : CM < c ? 'Previous Month' : 'Upcoming Month', all = CK == 'ifin';
             const n = all ? DK.reduce((a, k) => a + root.depts[k].s.filter(s => live(s, CM)).length, 0) : enr().length;
-            $('#mbar').innerHTML = `<span class="tag no">${all ? 'All Departments' : esc(DEPT)}</span><b>Viewing Month:</b><button class="btn k s" onclick="setM(mAdd(CM,-1))">&#9664; Prev</button><input type="month" value="${CM}" onchange="setM(this.value)"><button class="btn k s" onclick="setM(mAdd(CM,1))">Next &#9654;</button><button class="btn y s" onclick="setM(mon())">This Month</button><span class="tag ${CM == c ? 'ok' : 'lv'}">${rel}</span><span class="hint">${mLong(CM)} | ${n} students enrolled</span>`
+            $('#mbar').innerHTML = `<span class="tag no">${all ? 'All Departments' : esc(DEPT)}</span><b>Viewing Month:</b><button class="btn k s" onclick="setM(mAdd(CM,-1))">&#9664; Prev</button><input type="month" value="${CM}" onchange="setM(this.value)"><button class="btn k s" onclick="setM(mAdd(CM,1))">Next &#9654;</button><button class="btn y s" onclick="setM(mon())">This Month</button><span class="tag ${CM == c ? 'ok' : 'lv'}">${rel}</span>${isMClosed(CM) ? '<span class="tag no">&#128274; CLOSED</span>' : ''}<span class="hint">${mLong(CM)} | ${n} students enrolled</span>`
         }
         function setM(v) { if (!v) return; CM = v; root.cm = v; save(); go(CK) }
         const F = (l, id, t = 'text', v = '', x = '') => `<div><label>${l}</label><input id="${id}" type="${t}" value="${esc(v)}" ${x}></div>`;
@@ -995,12 +1068,12 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         PG.dash = () => {
             const m = CM, en = enr(m), pb = {}; let P = 0, A = 0, L = 0;
             for (const k in db.a) { const [d, b] = k.split('|'); if (!d.startsWith(m)) continue; pb[b] = pb[b] || { P: 0, A: 0, L: 0 }; for (const i in db.a[k]) { const v = db.a[k][i]; if (!stu(i)) continue; pb[b][v]++; v == 'P' ? P++ : v == 'A' ? A++ : L++ } }
-            const col = sum(db.f.filter(f => f.month == m)), sal = sum(db.p.filter(p => p.month == m)), ex = sum(db.x.filter(x => x.date.startsWith(m)));
+            const col = sum(db.f.filter(f => fdm(f) == m)), sal = sum(db.p.filter(p => pdm(p) == m)), ex = sum(db.x.filter(x => x.date.startsWith(m))), colPrev = sum(db.f.filter(f => fdm(f) == m && f.month < m)), salPrev = sum(db.p.filter(p => pdm(p) == m && p.month < m)), feePrevPend = db.s.reduce((a, z) => a + arrears(z, m).reduce((x, y) => x + y.o, 0), 0);
             const adm = db.s.filter(s => s.adm && s.date.startsWith(m)).reduce((a, s) => a + +s.adm, 0), paid = new Set(db.f.filter(f => f.month == m).map(f => f.sid)), pend = en.filter(s => owed(s, m) > 0), salPend = db.t.filter(t => !t.jd || t.jd.slice(0, 7) <= m).reduce((a, t) => a + Math.max(0, tPay(t, m).earned - sum(db.p.filter(p => p.tid == t.id && p.month == m))), 0), T = P + A + L, pc = T ? Math.round(P * 100 / T) : 0, nt = db.t.filter(t => !t.jd || t.jd.slice(0, 7) <= m).length;
             $('#main').innerHTML = `<h2>Dashboard<small>${DEPT} | ${mLong(m)}</small></h2>
  <div class="stats"><div class="st"><b>${en.length}</b><span>Enrolled students</span></div><div class="st"><b>${pc}%</b><span>Attendance (${P}P / ${A}A / ${L}L)</span></div>
  <div class="st"><b>${rs(col)}</b><span>Fees collected</span></div><div class="st"><b>${rs(pend.reduce((a, s) => a + owed(s, m), 0))}</b><span>Fees remaining (${pend.length})</span></div>
- <div class="st"><b>${rs(sal)}</b><span>Salaries paid</span></div><div class="st"><b>${rs(salPend)}</b><span>Salaries remaining</span></div><div class="st"><b>${rs(ex)}</b><span>Expenses</span></div><div class="st"><b>${rs(col - sal - ex)}</b><span>Net balance</span></div><div class="st"><b>${rs(adm)}</b><span>Admission fees (separate)</span></div><div class="st"><b>${nt}</b><span>Teachers</span></div></div>
+ <div class="st"><b>${rs(sal)}</b><span>Salaries paid</span></div><div class="st"><b>${rs(salPend)}</b><span>Salaries remaining</span></div><div class="st"><b>${rs(ex)}</b><span>Expenses</span></div><div class="st"><b>${rs(col - sal - ex)}</b><span>Net balance</span></div><div class="st"><b>${rs(adm)}</b><span>Admission fees (separate)</span></div><div class="st"><b>${nt}</b><span>Teachers</span></div><div class="st"><b>${rs(colPrev)}</b><span>Previous-month fees received (included in Fees collected)</span></div><div class="st"><b>${rs(feePrevPend)}</b><span>Previous months fees pending</span></div><div class="st"><b>${rs(salPrev)}</b><span>Previous-month salary paid (included in Salaries paid)</span></div></div>
  <div class="card"><h3>Batch Overview - ${mLong(m)}</h3>${TB([BN, 'Students', 'Present', 'Absent', 'Leave'], B.map(b => { const x = pb[b] || { P: 0, A: 0, L: 0 }; return `<tr><td>${bl(b)}</td><td>${en.filter(s => s.batch == b).length}</td><td>${x.P}</td><td>${x.A}</td><td>${x.L}</td></tr>` }))}</div>
  <div class="card"><h3>Remaining Fees - ${mn(m)}</h3>${TB(['ID', 'Student', 'Course', BN, 'Phone', 'Fee', 'Paid', 'Remaining'], pend.map(s => `<tr><td>${sid(s)}</td><td>${esc(s.name)}</td><td>${esc(s.course || '')}</td><td>${bl(s.batch)}</td><td>${esc(s.phone)}</td><td>${rs(s.fee)}</td><td>${rs(paidOf(s.id, m))}</td><td><b>${rs(owed(s, m))}</b></td></tr>`), 'All fees are collected.')}</div>
  <div class="card"><h3>Data Backup (all departments)</h3><div class="btns" style="margin:0"><button class="btn k s" onclick="backup()">Download Backup</button>${canMod() ? `<label class="btn y s" style="margin:0;color:#111;cursor:pointer">Restore Backup<input type="file" accept=".json" hidden onchange="restore(this)"></label>` : ''}</div></div>`};
@@ -1029,7 +1102,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         };
         function pic(i) { const f = i.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => { const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = 180; c.height = 220; const x = c.getContext('2d'), s = Math.max(180 / im.width, 220 / im.height); x.drawImage(im, (180 - im.width * s) / 2, (220 - im.height * s) / 2, im.width * s, im.height * s); phd = c.toDataURL('image/jpeg', .7) }; im.src = r.result }; r.readAsDataURL(f) }
         function saveS(e) {
-            e.preventDefault(); if ($('#sidn').value && !canMod()) return deny(); const id = $('#sidn').value, o = { name: $('#sn').value, father: $('#sf').value, phone: $('#sp').value, course: $('#sc').value, batch: $('#sb').value, fee: $('#sfe').value, adm: $('#sadm').value, date: $('#sd').value, addr: $('#sa').value };
+            e.preventDefault(); if ($('#sidn').value && !canMod()) return deny(); if (lockChk($('#sd').value, 'admission')) return; { const _s0 = $('#sidn').value && stu($('#sidn').value); if (_s0 && lockChk(_s0.date, 'admission')) return } const id = $('#sidn').value, o = { name: $('#sn').value, father: $('#sf').value, phone: $('#sp').value, course: $('#sc').value, batch: $('#sb').value, fee: $('#sfe').value, adm: $('#sadm').value, date: $('#sd').value, addr: $('#sa').value };
             if (id) { const s = stu(id); Object.assign(s, o); if (phd) s.photo = phd } else db.s.push({ id: db.n++, photo: phd, ...o }); save(); PG.stu()
         }
         function listS() {
@@ -1101,20 +1174,20 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
             $('#main').innerHTML = `<h2>Fee Collection</h2><div class="card"><form onsubmit="saveF(event)"><div class="grid">` +
                 S('Student', 'fs', [['', 'Select student'], ...enr().map(s => [s.id, sid(s) + ' - ' + s.name + ' (' + bl(s.batch) + ')'])], '', 'required onchange="fillF()"') + F('Fee Month', 'fm', 'month', CM, 'required onchange="fillF()"') + F('Amount (Rs)', 'fa', 'number', '', 'required min="0"') + F('Payment Date', 'fd', 'date', today()) + S('Payment Method', 'fo', ['Cash', 'Easypaisa', 'JazzCash', 'Bank Transfer']) +
                 `</div><div class="btns"><button class="btn">Record Payment</button></div></form></div>
- <div class="card"><div class="row">${F('Filter by Month', 'ff', 'month', CM, 'onchange="listF()"')}<button class="btn y" onclick="$('#ff').value='';listF()">All Months</button><button class="btn k" onclick="printEl('#fw')">Print / PDF</button></div><div id="fw">${PH('Fee Records')}<div id="fl"></div></div></div>`; listF()
+ <div class="card"><div class="row">${F('Filter by Month', 'ff', 'month', CM, 'onchange="listF()"')}${S('Show', 'fk', [['r', 'Money received in this month'], ['f', 'Fees belonging to this month']], 'r', 'onchange="listF()"')}<button class="btn y" onclick="$('#ff').value='';listF()">All Months</button><button class="btn k" onclick="printEl('#fw')">Print / PDF</button></div><div id="fw">${PH('Fee Records')}<div id="fl"></div></div></div>`; listF()
         };
         function fillF() { const s = stu($('#fs').value); if (s) $('#fa').value = owed(s, $('#fm').value || CM) || s.fee }
         function saveF(e) {
-            e.preventDefault(); const id = +$('#fs').value, m = $('#fm').value; if (stu(id) && owed(stu(id), m) == 0 && db.f.some(f => f.sid == id && f.month == m) && !confirm('The fee of this month is already fully paid. Record another payment?')) return; if (stu(id) && +$('#fa').value > owed(stu(id), m) && owed(stu(id), m) > 0 && !confirm('Amount is more than the remaining ' + rs(owed(stu(id), m)) + '. Continue?')) return;
+            e.preventDefault(); if (lockChk($('#fd').value, 'fee payment')) return; const id = +$('#fs').value, m = $('#fm').value; if (stu(id) && owed(stu(id), m) == 0 && db.f.some(f => f.sid == id && f.month == m) && !confirm('The fee of this month is already fully paid. Record another payment?')) return; if (stu(id) && +$('#fa').value > owed(stu(id), m) && owed(stu(id), m) > 0 && !confirm('Amount is more than the remaining ' + rs(owed(stu(id), m)) + '. Continue?')) return;
             const nf = { id: Date.now(), sid: id, month: m, amt: $('#fa').value, date: $('#fd').value, mode: $('#fo').value }; db.f.push(nf); save(); PG.fee(); rcpt(nf.id)
         }
         function listF() {
-            const m = $('#ff').value, l = db.f.filter(f => !m || f.month == m).slice().reverse();
+            const m = $('#ff').value, kk = ($('#fk') || {}).value || 'r', l = db.f.filter(f => !m || (kk == 'r' ? fdm(f) == m : f.month == m)).slice().reverse();
             const pn = m ? enr(m).filter(s => owed(s, m) > 0) : [];
-            $('#fl').innerHTML = `<p>Total collected: <b>${rs(sum(l))}</b></p>` + TB(['Date', 'Student', 'Month', 'Amount', 'Method', ''], l.map(f => { const s = stu(f.sid) || { name: '(deleted)' }; return `<tr><td>${f.date}</td><td>${esc(s.name)}</td><td>${mn(f.month)}</td><td>${rs(f.amt)}</td><td>${esc(f.mode)}</td><td class="np"><button class="btn y s" onclick="rcpt(${f.id})">Receipt</button>${canMod() ? ` <button class="btn s" onclick="delF(${f.id})">Delete</button>` : ''}</td></tr>` })) + (m ? `<h3 style="margin:16px 0 8px">Remaining for ${mn(m)} (${pn.length} students) - ${rs(pn.reduce((a, s) => a + owed(s, m), 0))}</h3>` + TB(['ID', 'Student', BN, 'Phone', 'Fee', 'Paid', 'Remaining', ''], pn.map(s => `<tr><td>${sid(s)}</td><td>${esc(s.name)}</td><td>${bl(s.batch)}</td><td>${esc(s.phone)}</td><td>${rs(s.fee)}</td><td>${rs(paidOf(s.id, m))}</td><td><b>${rs(owed(s, m))}</b></td><td class="np"><button class="btn y s" onclick="quickF(${s.id})">Collect</button></td></tr>`), 'All fees are collected for this month.') : '')
+            $('#fl').innerHTML = `<p>${m && kk == 'r' ? 'Money received in ' + mn(m) : 'Total collected'}: <b>${rs(sum(l))}</b>${isMClosed(m) ? ' <span class="tag no">&#128274; month closed</span>' : ''}</p>` + TB(['Date', 'Student', 'Fee For Month', 'Amount', 'Method', ''], l.map(f => { const s = stu(f.sid) || { name: '(deleted)' }; return `<tr><td>${f.date}</td><td>${esc(s.name)}</td><td>${mn(f.month)}${f.month < fdm(f) ? ' <span class="tag lv">Previous month</span>' : f.month > fdm(f) ? ' <span class="tag ok">Advance</span>' : ''}</td><td>${rs(f.amt)}</td><td>${esc(f.mode)}</td><td class="np"><button class="btn y s" onclick="rcpt(${f.id})">Receipt</button>${canMod() ? ` <button class="btn s" onclick="delF(${f.id})">Delete</button>` : ''}</td></tr>` })) + (m ? `<h3 style="margin:16px 0 8px">Remaining for ${mn(m)} (${pn.length} students) - ${rs(pn.reduce((a, s) => a + owed(s, m), 0))}</h3>` + TB(['ID', 'Student', BN, 'Phone', 'Fee', 'Paid', 'Remaining', ''], pn.map(s => `<tr><td>${sid(s)}</td><td>${esc(s.name)}</td><td>${bl(s.batch)}</td><td>${esc(s.phone)}</td><td>${rs(s.fee)}</td><td>${rs(paidOf(s.id, m))}</td><td><b>${rs(owed(s, m))}</b></td><td class="np"><button class="btn y s" onclick="quickF(${s.id})">Collect</button></td></tr>`), 'All fees are collected for this month.') : '')
         }
         function quickF(id) { scrollTo(0, 0); $('#fs').value = id; $('#fm').value = $('#ff').value; fillF() }
-        function delF(id) { if (!canMod()) return deny(); if (confirm('Delete this payment record?')) { db.f = db.f.filter(f => f.id != id); save(); listF() } }
+        function delF(id) { if (!canMod()) return deny(); const _f = db.f.find(x => x.id == id); if (_f && lockChk(_f.date, 'fee payment')) return; if (confirm('Delete this payment record?')) { db.f = db.f.filter(f => f.id != id); save(); listF() } }
         function rcpt(id) {
             const f = db.f.find(x => x.id == id), s = f && stu(f.sid); if (!f || !s) return alert('Student record not found for this payment.');
             const tp = sum(db.f.filter(x => x.sid == f.sid && x.month == f.month)), bal = Math.max(0, +s.fee - tp), no = String(f.id).slice(-6);
@@ -1202,7 +1275,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
                 return `<tr><td>${esc(t.name)}</td><td>${esc(t.role)}</td><td>${esc(t.q || '-')}</td><td>${(t.bt || []).map(bl).join(', ') || '-'}</td><td>${t.pt == 'h' ? 'Hourly' : t.pt == 'p' ? 'Percentage' : 'Fixed'}</td><td>${sr}</td><td><b>${rs(e)}</b></td><td>${rs(pd)}</td><td><b style="color:${r ? '#d62828' : 'inherit'}">${rs(r)}</b></td><td><b style="color:${pv ? '#d62828' : 'inherit'}">${rs(pv)}</b></td><td><span class="tag ${st[0]}">${st[1]}</span></td>
  <td class="np">${r + pv > 0 ? `<button class="btn y s" onclick="payT(${t.id})">Pay</button> ` : ''}<button class="btn k s" onclick="profT(${t.id})">Profile</button>${canMod() ? ` <button class="btn y s" onclick="incT(${t.id})">Increment</button> <button class="btn k s" onclick="editT(${t.id})">Edit</button> <button class="btn s" onclick="delT(${t.id})">Delete</button>` : ''}</td></tr>`
             });
-            $('#tl').innerHTML = `<div class="stats"><div class="st"><b>${rs(te)}</b><span>Total earned (${mn(m)})</span></div><div class="st"><b>${rs(tp)}</b><span>Paid for ${mn(m)}</span></div><div class="st"><b>${rs(Math.max(0, te - tp))}</b><span>Remaining (${mn(m)})</span></div><div class="st"><b>${rs(tv)}</b><span>Previous months pending</span></div></div>` + TB(['Name', 'Subject', 'Qualification', BNP, 'Pay Type', 'Salary / Rate', 'Earned (' + mn(m) + ')', 'Paid', 'Remaining', 'Previous Due', 'Status', ''], rows, 'No teachers added yet.')
+            $('#tl').innerHTML = `<div class="stats"><div class="st"><b>${rs(te)}</b><span>Total earned (${mn(m)})</span></div><div class="st"><b>${rs(tp)}</b><span>Paid for ${mn(m)}</span></div><div class="st"><b>${rs(Math.max(0, te - tp))}</b><span>Remaining (${mn(m)})</span></div><div class="st"><b>${rs(tv)}</b><span>Previous months pending</span></div><div class="st"><b>${rs(sum(db.p.filter(p => pdm(p) == m)))}</b><span>Salary paid in ${mn(m)} (cash, incl. previous months)</span></div></div>` + TB(['Name', 'Subject', 'Qualification', BNP, 'Pay Type', 'Salary / Rate', 'Earned (' + mn(m) + ')', 'Paid', 'Remaining', 'Previous Due', 'Status', ''], rows, 'No teachers added yet.')
         }
         function editT(id) {
             if (!canMod()) return deny(); const t = db.t.find(x => x.id == id); scrollTo(0, 0); $('#tid').value = id;
@@ -1217,15 +1290,15 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
             PDU = {}; dues.forEach(x => PDU[x.m] = x); const sel = dues.find(x => x.m == upTo) || dues[0];
             modal(`<div style="width:380px;max-width:100%"><h3 style="margin-top:0">Pay Salary - ${esc(t.name)}</h3><p><small>Tick the month you are paying. Older months are previous-month salary.</small></p>
 ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:7px 2px;border-bottom:1px solid #ddd;cursor:pointer;color:#111;font-size:13px"><span><input type="radio" name="pmx" value="${x.m}" ${x.m == sel.m ? 'checked' : ''} onchange="payPick()"> <b>${mn(x.m)}</b> ${x.m < mon() ? '<span class="tag lv">Previous month</span>' : '<span class="tag ok">This month</span>'}<br><small>Earned ${rs(x.e)} | Paid ${rs(x.pd)}</small></span><b style="color:#d62828">${rs(x.r)}</b></label>`).join('')}
-<p>Total pending: <b>${rs(dues.reduce((a, x) => a + x.r, 0))}</b></p>${F('Amount to pay now (Rs)', 'pa', 'number', sel.r, 'min="1"')}<p><small>You can pay part now and the rest later. Pending updates automatically.</small></p><div class="btns"><button class="btn" onclick="confirmP(${id})">Confirm Payment</button></div></div>`, false)
+<p>Total pending: <b>${rs(dues.reduce((a, x) => a + x.r, 0))}</b></p>${F('Amount to pay now (Rs)', 'pa', 'number', sel.r, 'min="1"')}<p><small>The money is counted in <b>today's month</b> (it is taken from this month's balance) and the month you ticked above becomes paid / its pending goes down. You can pay part now and the rest later.</small></p><div class="btns"><button class="btn" onclick="confirmP(${id})">Confirm Payment</button></div></div>`, false)
         }
         function payPick() { const c = document.querySelector('input[name=pmx]:checked'); if (c && PDU[c.value]) $('#pa').value = PDU[c.value].r }
         function confirmP(id) {
             const c = document.querySelector('input[name=pmx]:checked'); if (!c) return alert('Please select the month.'); const m = c.value, a = +$('#pa').value; if (!(a > 0)) return alert('Please enter a valid amount.');
             const r = PDU[m] ? PDU[m].r : 0; if (a > r && !confirm('This is more than the remaining ' + rs(r) + ' of ' + mn(m) + '. Pay anyway?')) return;
-            db.p.push({ id: Date.now(), tid: id, month: m, amt: a, date: today() }); save(); closeM(); PG.tch()
+            if (lockChk(today(), 'salary payment')) return; db.p.push({ id: Date.now(), tid: id, month: m, amt: a, date: today() }); save(); closeM(); PG.tch()
         }
-        function delP(id) { if (!canMod()) return deny(); if (confirm('Delete this salary record?')) { db.p = db.p.filter(p => p.id != id); save(); PG.tch() } }
+        function delP(id) { if (!canMod()) return deny(); const _p = db.p.find(x => x.id == id); if (_p && lockChk(_p.date, 'salary payment')) return; if (confirm('Delete this salary record?')) { db.p = db.p.filter(p => p.id != id); save(); PG.tch() } }
         function delT(id) { if (!canMod()) return deny(); if (confirm('Delete this teacher record? (He will lose access to this department.)')) { db.t = db.t.filter(t => t.id != id); save(); PG.tch() } }
         function profT(id) {
             const t = db.t.find(x => x.id == id), p = db.p.filter(x => x.tid == id), pc = t.pt == 'p';
@@ -1243,12 +1316,12 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
             $('#main').innerHTML = `<h2>Expenses</h2><div class="card"><form onsubmit="saveX(event)"><div class="grid">` + F('Date', 'xd', 'date', dIn(CM), 'required') + S('Category', 'xc', EXC) + F('Description', 'xn', 'text', '', 'required') + F('Paid To', 'xp') + F('Amount (Rs)', 'xa', 'number', '', 'required min="0"') +
                 `</div><div class="btns"><button class="btn">Add Expense</button></div></form></div><div class="card"><div class="row">${F('Filter by Month', 'xm', 'month', CM, 'onchange="listX()"')}<button class="btn y" onclick="$('#xm').value='';listX()">All Months</button>${S('Category', 'xf', [['', 'All Categories'], ...EXC], '', 'onchange="listX()"')}<button class="btn k" onclick="printEl('#xw')">Print / PDF</button></div><div id="xw">${PH('Expense Report')}<div id="xl"></div></div></div>`; listX()
         };
-        function saveX(e) { e.preventDefault(); db.x.push({ id: Date.now(), date: $('#xd').value, cat: $('#xc').value, desc: $('#xn').value, to: $('#xp').value, amt: $('#xa').value }); save(); PG.exp() }
+        function saveX(e) { e.preventDefault(); if (lockChk($('#xd').value, 'expense')) return; db.x.push({ id: Date.now(), date: $('#xd').value, cat: $('#xc').value, desc: $('#xn').value, to: $('#xp').value, amt: $('#xa').value }); save(); PG.exp() }
         function listX() {
             const m = $('#xm').value, c = $('#xf').value, l = db.x.filter(x => (!m || x.date.startsWith(m)) && (!c || x.cat == c)).sort((a, b) => b.date.localeCompare(a.date));
             $('#xl').innerHTML = `<p>Total expenses: <b>${rs(sum(l))}</b></p>` + TB(['Date', 'Category', 'Description', 'Paid To', 'Amount', ''], l.map(x => `<tr><td>${x.date}</td><td>${esc(x.cat)}</td><td>${esc(x.desc)}</td><td>${esc(x.to || '-')}</td><td>${rs(x.amt)}</td><td class="np">${canMod() ? `<button class="btn s" onclick="delX(${x.id})">Delete</button>` : ''}</td></tr>`), 'No expenses recorded.')
         }
-        function delX(id) { if (!canMod()) return deny(); if (confirm('Delete this expense?')) { db.x = db.x.filter(x => x.id != id); save(); listX() } }
+        function delX(id) { if (!canMod()) return deny(); const _x = db.x.find(x => x.id == id); if (_x && lockChk(_x.date, 'expense')) return; if (confirm('Delete this expense?')) { db.x = db.x.filter(x => x.id != id); save(); listX() } }
 
         /* STUDENT REPORT */
         const RF = ['Practical Skills', 'Theory Knowledge', 'Punctuality', 'Discipline'], RL = ['Excellent', 'Very Good', 'Good', 'Satisfactory', 'Needs Improvement'];
@@ -1279,17 +1352,21 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
         }
 
         /* FINANCE REPORT */
-        PG.fin = () => { $('#main').innerHTML = `<h2>Finance Report<small>${mLong(CM)} | change the month from the bar above</small></h2><div class="card"><div class="row"><button class="btn" onclick="printEl('#fv')">Print / Save as PDF (1 page)</button></div></div><div id="fv"></div>`; finDraw() };
+        PG.fin = () => { $('#main').innerHTML = `<h2>Finance Report<small>${mLong(CM)} | change the month from the bar above</small></h2><div class="card"><div class="row"><button class="btn" onclick="printEl('#fv')">Print / Save as PDF (1 page)</button></div><div id="clb" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px"></div></div><div id="fv"></div>`; finDraw(); drawClose() };
         function finDraw() {
-            const m = CM, fe = db.f.filter(f => f.month == m), sa = db.p.filter(p => p.month == m), ex = db.x.filter(x => x.date.startsWith(m)), cats = {}; ex.forEach(x => cats[x.cat] = (cats[x.cat] || 0) + +x.amt);
-            const ad = db.s.filter(s => s.adm && s.date.startsWith(m)), adm = ad.reduce((a, s) => a + +s.adm, 0), inc = sum(fe), exp = sum(ex), sl = sum(sa), exs = enr(m), pn = exs.filter(s => owed(s, m) > 0), expd = exs.reduce((a, s) => a + +s.fee, 0), pa = pn.reduce((a, s) => a + owed(s, m), 0);
-            $('#fv').innerHTML = `<div class="rpt"><div class="rh"><div><h1>${INST}</h1><small>${DEPT}</small></div><div><b style="font-size:15px">MONTHLY FINANCE REPORT</b><small>${mLong(m)}</small></div></div><div class="bd">
- <h4>Summary</h4><div class="sum"><div><b>${rs(inc)}</b><span>Fees Collected</span></div><div><b>${rs(sl)}</b><span>Salaries</span></div><div><b>${rs(exp)}</b><span>Expenses</span></div><div><b>${rs(inc - sl - exp)}</b><span>Net Balance</span></div></div>
- <p>Students: <b>${exs.length}</b> | Expected fees: <b>${rs(expd)}</b> | Collection rate: <b>${expd ? Math.round(inc * 100 / expd) : 0}%</b> | Pending: <b>${rs(pa)}</b> (${pn.length} students)</p>
+            const m = CM, fe = db.f.filter(f => fdm(f) == m), sa = db.p.filter(p => pdm(p) == m), ex = db.x.filter(x => x.date.startsWith(m)), cats = {}; ex.forEach(x => cats[x.cat] = (cats[x.cat] || 0) + +x.amt);
+            const ad = db.s.filter(s => s.adm && s.date.startsWith(m)), adm = ad.reduce((a, s) => a + +s.adm, 0), inc = sum(fe), exp = sum(ex), sl = sum(sa), cf = sum(db.f.filter(f => f.month == m)), fpv = sum(fe.filter(f => f.month < m)), fadv = sum(fe.filter(f => f.month > m)), spv = sum(sa.filter(p => p.month < m)), sadv = sum(sa.filter(p => p.month > m)), ppF = db.s.reduce((a, z) => a + arrears(z, m).reduce((x, y) => x + y.o, 0), 0), ppS = db.t.filter(t => !t.jd || t.jd.slice(0, 7) <= m).reduce((a, t) => a + tDues(t, mAdd(m, -1)).reduce((x, y) => x + y.r, 0), 0), exs = enr(m), pn = exs.filter(s => owed(s, m) > 0), expd = exs.reduce((a, s) => a + +s.fee, 0), pa = pn.reduce((a, s) => a + owed(s, m), 0);
+            $('#fv').innerHTML = `<div class="rpt"><div class="rh"><div><h1>${INST}</h1><small>${DEPT}</small></div><div><b style="font-size:15px">MONTHLY FINANCE REPORT</b><small>${mLong(m)}${isMClosed(m) ? ' - CLOSED' : ''}</small></div></div><div class="bd">
+ <h4>Summary</h4><div class="sum"><div><b>${rs(inc)}</b><span>Fees Received</span></div><div><b>${rs(sl)}</b><span>Salaries Paid</span></div><div><b>${rs(exp)}</b><span>Expenses</span></div><div><b>${rs(inc - sl - exp)}</b><span>Net Balance</span></div></div>
+ <p><small>Money is counted in the month it was received / paid. Previous-month fees and salaries paid in ${mn(m)} are included here, and they reduce the pending of their own month.</small></p>
+ <p>Students: <b>${exs.length}</b> | Expected fees: <b>${rs(expd)}</b> | Collection rate (fees of ${mn(m)}): <b>${expd ? Math.round(cf * 100 / expd) : 0}%</b> | Still pending for ${mn(m)}: <b>${rs(pa)}</b> (${pn.length} students)</p>
+ <p>Received in ${mn(m)}: fees of ${mn(m)} <b>${rs(inc - fpv - fadv)}</b> + previous months' fees <b>${rs(fpv)}</b>${fadv ? ' + advance fees <b>' + rs(fadv) + '</b>' : ''} | Salaries paid in ${mn(m)}: ${mn(m)} salary <b>${rs(sl - spv - sadv)}</b> + previous months' salary <b>${rs(spv)}</b>${sadv ? ' + advance salary <b>' + rs(sadv) + '</b>' : ''}</p>
+ <p>Previous months still pending (before ${mn(m)}) - Fees: <b>${rs(ppF)}</b> | Salaries: <b>${rs(ppS)}</b></p>
  <p>Admission fees this month (separate, not included in income above): <b>${rs(adm)}</b> (${ad.length} new students)</p>
  <div class="two"><div><h4>Expenses by Category</h4>${TB(['Category', 'Amount'], Object.keys(cats).map(c => `<tr><td>${esc(c)}</td><td>${rs(cats[c])}</td></tr>`), 'No expenses this month.')}
- <h4>Salaries Paid</h4>${TB(['Teacher', 'Date', 'Amount'], sa.map(p => `<tr><td>${esc((db.t.find(t => t.id == p.tid) || { name: '-' }).name)}</td><td>${p.date}</td><td>${rs(p.amt)}</td></tr>`), 'No salaries paid this month.')}</div>
- <div><h4>Fee Payments</h4>${TB(['Student', 'Date', 'Method', 'Amount'], fe.map(f => `<tr><td>${esc((stu(f.sid) || { name: '-' }).name)}</td><td>${f.date}</td><td>${esc(f.mode)}</td><td>${rs(f.amt)}</td></tr>`), 'No fees collected this month.')}<h4>Admission Fees (separate)</h4>${TB(['Student', 'Date', 'Amount'], ad.map(x => `<tr><td>${esc(x.name)}</td><td>${x.date}</td><td>${rs(x.adm)}</td></tr>`), 'No admission fees this month.')}</div></div>
+ <h4>Salaries Paid</h4>${TB(['Teacher', 'Date', 'Salary Of', 'Amount'], sa.map(p => `<tr><td>${esc((db.t.find(t => t.id == p.tid) || { name: '-' }).name)}</td><td>${p.date}</td><td>${mn(p.month)}${p.month < m ? ' <span class="tag lv">Previous</span>' : p.month > m ? ' <span class="tag ok">Advance</span>' : ''}</td><td>${rs(p.amt)}</td></tr>`), 'No salaries paid this month.')}</div>
+ <div><h4>Fee Payments</h4>${TB(['Student', 'Date', 'Fee Of', 'Method', 'Amount'], fe.map(f => `<tr><td>${esc((stu(f.sid) || { name: '-' }).name)}</td><td>${f.date}</td><td>${mn(f.month)}${f.month < m ? ' <span class="tag lv">Previous</span>' : f.month > m ? ' <span class="tag ok">Advance</span>' : ''}</td><td>${esc(f.mode)}</td><td>${rs(f.amt)}</td></tr>`), 'No fees collected this month.')}<h4>Admission Fees (separate)</h4>${TB(['Student', 'Date', 'Amount'], ad.map(x => `<tr><td>${esc(x.name)}</td><td>${x.date}</td><td>${rs(x.adm)}</td></tr>`), 'No admission fees this month.')}</div></div>
+ ${closedBlock(m, root.cur)}
  <div class="sg"><div>Accountant</div><div>Principal</div></div><div class="ft">Computer generated report - ${INST}</div></div></div>`
         }
 
@@ -1322,44 +1399,50 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
         let IP = 'm';
         const GEXC = ['Rent', 'Electricity', 'Internet', 'Admin Salaries', 'Marketing', 'Maintenance', 'Other'];
         const mrange = (a, b) => { const r = []; let m = a; while (m <= b && r.length < 120) { r.push(m); m = mAdd(m, 1) } return r };
-        const allM = () => { const r = []; DK.forEach(k => { const d = root.depts[k]; d.s.forEach(s => r.push(s.date.slice(0, 7))); d.f.forEach(f => r.push(f.month)); d.p.forEach(p => r.push(p.month)); d.x.forEach(x => r.push(x.date.slice(0, 7))) }); root.gx.forEach(x => r.push(x.date.slice(0, 7))); root.ow.forEach(x => r.push(x.date.slice(0, 7))); return r.filter(Boolean).sort() };
+        const allM = () => { const r = []; DK.forEach(k => { const d = root.depts[k]; d.s.forEach(s => r.push(s.date.slice(0, 7))); d.f.forEach(f => { r.push(f.month); r.push(fdm(f)) }); d.p.forEach(p => { r.push(p.month); r.push(pdm(p)) }); d.x.forEach(x => r.push(x.date.slice(0, 7))) }); root.gx.forEach(x => r.push(x.date.slice(0, 7))); root.ow.forEach(x => r.push(x.date.slice(0, 7))); return r.filter(Boolean).sort() };
         const rng = () => { if (IP == 'm') return [CM, CM]; if (IP == 'y') return [CM.slice(0, 4) + '-01', CM.slice(0, 4) + '-12']; const a = allM(); return a.length ? [a[0], a[a.length - 1] > mon() ? a[a.length - 1] : mon()] : [mon(), mon()] };
         function dStat(d, ms) {
             const set = new Set(ms), cap = mon(), paid = d.f.reduce((o, f) => { const k = f.sid + '|' + f.month; o[k] = (o[k] || 0) + (+f.amt || 0); return o }, {});
-            const col = sum(d.f.filter(f => set.has(f.month))), sal = sum(d.p.filter(p => set.has(p.month))), ex = sum(d.x.filter(x => set.has(x.date.slice(0, 7))));
+            const col = sum(d.f.filter(f => set.has(fdm(f)))), colFor = sum(d.f.filter(f => set.has(f.month))), colLate = sum(d.f.filter(f => set.has(fdm(f)) && f.month < fdm(f))), sal = sum(d.p.filter(p => set.has(pdm(p)))), salLate = sum(d.p.filter(p => set.has(pdm(p)) && p.month < pdm(p))), ex = sum(d.x.filter(x => set.has(x.date.slice(0, 7))));
             const al = d.s.filter(s => s.adm && set.has(s.date.slice(0, 7))), adm = al.reduce((a, s) => a + +s.adm, 0);
             let exp = 0, pend = 0;
             d.s.forEach(s => { const am = s.date.slice(0, 7); ms.forEach(m => { if (m < am || (s.end && m >= s.end) || (IP != 'm' && m > cap)) return; exp += +s.fee; pend += Math.max(0, +s.fee - (paid[s.id + '|' + m] || 0)) }) });
-            return { col, sal, ex, exp, pend, adm, net: col - sal - ex, enrolled: d.s.filter(s => live(s, ms[ms.length - 1])).length }
+            let pp = 0, psal = 0; { const e0 = mAdd(ms[0], -1), e = e0 > cap ? cap : e0;
+                d.s.forEach(s => { const am = s.date.slice(0, 7), lo = mAdd(ms[0], -47), a = am < lo ? lo : am; if (a > e) return; months(a, e).forEach(m => { if (!live(s, m)) return; pp += Math.max(0, +s.fee - (paid[s.id + '|' + m] || 0)) }) });
+                d.t.forEach(t => { psal += tDues(t, e, d).reduce((x, y) => x + y.r, 0) }) }
+            return { col, colFor, colLate, sal, salLate, ex, exp, pend, adm, pp, psal, net: col - sal - ex, enrolled: d.s.filter(s => live(s, ms[ms.length - 1])).length }
         }
         PG.ifin = () => {
             $('#main').innerHTML = `<h2>Institute Finance<small>All departments combined | month and year follow the bar above</small></h2>
- <div class="card"><div class="row">${S('Period', 'ip', [['m', 'Selected month'], ['y', 'Whole year'], ['a', 'All time']], IP, 'onchange="IP=this.value;ifinDraw()"')}<button class="btn" onclick="printEl('#ifv')">Print / Save as PDF (1 page)</button></div></div>
+ <div class="card"><div class="row">${S('Period', 'ip', [['m', 'Selected month'], ['y', 'Whole year'], ['a', 'All time']], IP, 'onchange="IP=this.value;ifinDraw();drawClose()"')}<button class="btn" onclick="printEl('#ifv')">Print / Save as PDF (1 page)</button></div><div id="clb" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px"></div></div>
  <div id="ifv"></div>
  <div class="card"><h3>Institute Expenses (common to all departments)</h3><form onsubmit="saveG(event)"><div class="grid">${F('Date', 'gd', 'date', dIn(CM), 'required')}${S('Category', 'gc', GEXC)}${F('Description', 'gn', 'text', '', 'required')}${F('Amount (Rs)', 'ga', 'number', '', 'required min="0"')}</div><div class="btns"><button class="btn">Add Expense</button></div></form><div id="gl" style="margin-top:12px"></div></div>
  <div class="card"><h3>Owner Pocket (not part of any department)</h3><form onsubmit="saveO(event)"><div class="grid">${F('Date', 'od', 'date', dIn(CM), 'required')}${S('Type', 'ot', [['in', 'Owner put in (from own pocket)'], ['out', 'Owner took from institute']])}${F('Description', 'on', 'text', '', 'required')}${F('Amount (Rs)', 'oa', 'number', '', 'required min="0"')}</div><div class="btns"><button class="btn">Add Owner Entry</button></div></form>
- <p style="color:var(--mut);font-size:12px">Put in = money the owner gave from his own pocket (or an expense he paid himself - also add that expense above). Took = money the owner withdrew. Put in is added to the Net Profit (and so shows in the Final Balance). Took is subtracted from the Final Balance.</p><div id="ol" style="margin-top:12px"></div></div>`; ifinDraw()
+ <p style="color:var(--mut);font-size:12px">Put in = money the owner gave from his own pocket (or an expense he paid himself - also add that expense above). Took = money the owner withdrew. Put in is added to the Net Profit (and so shows in the Final Balance). Took is subtracted from the Final Balance.</p><div id="ol" style="margin-top:12px"></div></div>`; ifinDraw(); drawClose()
         };
-        function saveG(e) { e.preventDefault(); root.gx.push({ id: Date.now(), date: $('#gd').value, cat: $('#gc').value, desc: $('#gn').value, amt: $('#ga').value }); save(); PG.ifin() }
-        function delG(id) { if (!canMod()) return deny(); if (confirm('Delete this institute expense?')) { root.gx = root.gx.filter(x => x.id != id); save(); ifinDraw() } }
-        function saveO(e) { e.preventDefault(); root.ow.push({ id: Date.now(), date: $('#od').value, type: $('#ot').value, desc: $('#on').value, amt: $('#oa').value }); save(); PG.ifin() }
-        function delO(id) { if (!canMod()) return deny(); if (confirm('Delete this owner entry?')) { root.ow = root.ow.filter(x => x.id != id); save(); ifinDraw() } }
+        function saveG(e) { e.preventDefault(); if (lockChk($('#gd').value, 'institute expense')) return; root.gx.push({ id: Date.now(), date: $('#gd').value, cat: $('#gc').value, desc: $('#gn').value, amt: $('#ga').value }); save(); PG.ifin() }
+        function delG(id) { if (!canMod()) return deny(); const _g = root.gx.find(x => x.id == id); if (_g && lockChk(_g.date, 'institute expense')) return; if (confirm('Delete this institute expense?')) { root.gx = root.gx.filter(x => x.id != id); save(); ifinDraw() } }
+        function saveO(e) { e.preventDefault(); if (lockChk($('#od').value, 'owner entry')) return; root.ow.push({ id: Date.now(), date: $('#od').value, type: $('#ot').value, desc: $('#on').value, amt: $('#oa').value }); save(); PG.ifin() }
+        function delO(id) { if (!canMod()) return deny(); const _o = root.ow.find(x => x.id == id); if (_o && lockChk(_o.date, 'owner entry')) return; if (confirm('Delete this owner entry?')) { root.ow = root.ow.filter(x => x.id != id); save(); ifinDraw() } }
         function ifinDraw() {
             const [a, b] = rng(), ms = mrange(a, b), set = new Set(ms), st = DK.map(k => [k, dStat(root.depts[k], ms)]);
             const gx = root.gx.filter(x => set.has(x.date.slice(0, 7))).sort((x, y) => y.date.localeCompare(x.date)), gxs = sum(gx);
             const ow = root.ow.filter(x => set.has(x.date.slice(0, 7))).sort((x, y) => y.date.localeCompare(x.date)), oIn = sum(ow.filter(x => x.type == 'in')), oOut = sum(ow.filter(x => x.type == 'out'));
-            const T = { col: 0, sal: 0, ex: 0, exp: 0, pend: 0, enrolled: 0, adm: 0 }; st.forEach(([k, s]) => { for (const p in T) T[p] += s[p] });
+            const T = { col: 0, colFor: 0, colLate: 0, sal: 0, salLate: 0, ex: 0, exp: 0, pend: 0, pp: 0, psal: 0, enrolled: 0, adm: 0 }; st.forEach(([k, s]) => { for (const p in T) T[p] += s[p] });
             const exAll = T.ex + gxs, net0 = T.col - T.sal - exAll, net = net0 + oIn, fin = net + T.adm - oOut, label = IP == 'm' ? mLong(CM) : IP == 'y' ? 'Year ' + CM.slice(0, 4) : mn(a) + ' to ' + mn(b);
             const cat = {}; DK.forEach(k => root.depts[k].x.forEach(x => { if (set.has(x.date.slice(0, 7))) cat[x.cat] = (cat[x.cat] || 0) + +x.amt })); gx.forEach(x => cat[x.cat] = (cat[x.cat] || 0) + +x.amt);
             const mrows = IP == 'm' ? [] : ms.map(m => {
-                let c = 0, s = 0, x = 0, ad = 0; DK.forEach(k => { const d = root.depts[k]; c += sum(d.f.filter(f => f.month == m)); s += sum(d.p.filter(p => p.month == m)); x += sum(d.x.filter(y => y.date.startsWith(m))); ad += d.s.filter(z => z.adm && z.date.startsWith(m)).reduce((q, z) => q + +z.adm, 0) }); x += sum(root.gx.filter(y => y.date.startsWith(m)));
+                let c = 0, s = 0, x = 0, ad = 0; DK.forEach(k => { const d = root.depts[k]; c += sum(d.f.filter(f => fdm(f) == m)); s += sum(d.p.filter(p => pdm(p) == m)); x += sum(d.x.filter(y => y.date.startsWith(m))); ad += d.s.filter(z => z.adm && z.date.startsWith(m)).reduce((q, z) => q + +z.adm, 0) }); x += sum(root.gx.filter(y => y.date.startsWith(m)));
                 const oi = sum(root.ow.filter(y => y.type == 'in' && y.date.startsWith(m))); return (c || s || x || ad || oi) ? `<tr><td>${mn(m)}</td><td>${rs(c)}</td><td>${rs(ad)}</td><td>${rs(s)}</td><td>${rs(x)}</td><td><b>${rs(c - s - x + oi)}</b></td></tr>` : ''
             }).filter(Boolean);
-            $('#ifv').innerHTML = `<div class="rpt"><div class="rh"><div><h1>${INST}</h1><small>All Departments</small></div><div><b style="font-size:15px">INSTITUTE FINANCE REPORT</b><small>${label}</small></div></div><div class="bd">
- <h4>Summary</h4><div class="sum"><div><b>${rs(T.col)}</b><span>Monthly Fees Collected</span></div><div><b>${rs(T.sal)}</b><span>Salaries</span></div><div><b>${rs(exAll)}</b><span>Expenses (all)</span></div><div><b>${rs(oIn)}</b><span>+ Owner Put In</span></div><div><b>${rs(net)}</b><span>Net Profit</span></div></div>
+            $('#ifv').innerHTML = `<div class="rpt"><div class="rh"><div><h1>${INST}</h1><small>All Departments</small></div><div><b style="font-size:15px">INSTITUTE FINANCE REPORT</b><small>${label}${IP == 'm' && isMClosed(CM) ? ' - CLOSED' : ''}</small></div></div><div class="bd">
+ <h4>Summary</h4><div class="sum"><div><b>${rs(T.col)}</b><span>Monthly Fees Received</span></div><div><b>${rs(T.sal)}</b><span>Salaries Paid</span></div><div><b>${rs(exAll)}</b><span>Expenses (all)</span></div><div><b>${rs(oIn)}</b><span>+ Owner Put In</span></div><div><b>${rs(net)}</b><span>Net Profit</span></div></div>
  <div class="sum" style="margin-top:8px"><div><b>${rs(net)}</b><span>Net Profit (with Owner Put In)</span></div><div><b>${rs(T.adm)}</b><span>+ Admission Fees</span></div><div><b>${rs(oOut)}</b><span>- Owner Took</span></div><div><b>${rs(fin)}</b><span>Final Balance</span></div></div>
  <p><small>Net Profit = Monthly Fees - Salaries - Expenses + Owner Put In. Final Balance = Net Profit + Admission Fees - Owner Took.</small></p>
- <p>Students: <b>${T.enrolled}</b> | Expected fees: <b>${rs(T.exp)}</b> | Collection rate: <b>${T.exp ? Math.round(T.col * 100 / T.exp) : 0}%</b> | Pending: <b>${rs(T.pend)}</b>${IP == 'm' ? '' : ' <small>(pending is counted up to the current month)</small>'}</p>
+ <p>Students: <b>${T.enrolled}</b> | Expected fees: <b>${rs(T.exp)}</b> | Collection rate: <b>${T.exp ? Math.round(T.colFor * 100 / T.exp) : 0}%</b> | Still pending for ${IP == 'm' ? mn(CM) : 'this period'}: <b>${rs(T.pend)}</b>${IP == 'm' ? '' : ' <small>(pending is counted up to the current month)</small>'}</p>
+ <p><small>Money is counted in the month it was received / paid. Paying a previous month's fee or salary adds to this month's money and reduces the pending of the old month.</small></p>
+ ${IP == 'm' ? `<p>Included above - previous months' fees received: <b>${rs(T.colLate)}</b> | previous months' salary paid: <b>${rs(T.salLate)}</b></p>` : ''}
+ <p>Previous months still pending (before ${mn(a)}) - Fees: <b>${rs(T.pp)}</b> | Salaries: <b>${rs(T.psal)}</b></p>
  <h4>Department-wise Summary</h4>${TB(['Department', 'Students', 'Expected Fees', 'Collected', 'Pending', 'Admission Fees', 'Salaries', 'Expenses', 'Net'], [...st.map(([k, s]) => `<tr><td>${DEPTS[k]}</td><td>${s.enrolled}</td><td>${rs(s.exp)}</td><td>${rs(s.col)}</td><td>${rs(s.pend)}</td><td>${rs(s.adm)}</td><td>${rs(s.sal)}</td><td>${rs(s.ex)}</td><td><b>${rs(s.net)}</b></td></tr>`),
                 `<tr><td>Institute (common expenses)</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>${rs(gxs)}</td><td><b>${rs(-gxs)}</b></td></tr>`,
                 `<tr><td>Owner Put In</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td><b>${rs(oIn)}</b></td></tr>`,
@@ -1367,6 +1450,7 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
  <div class="two"><div><h4>Expenses by Category (all departments)</h4>${TB(['Category', 'Amount'], Object.keys(cat).map(c => `<tr><td>${esc(c)}</td><td>${rs(cat[c])}</td></tr>`), 'No expenses in this period.')}
  <h4>Owner Pocket</h4>${TB(['Date', 'Type', 'Description', 'Amount'], ow.map(x => `<tr><td>${x.date}</td><td>${x.type == 'in' ? 'Put in' : 'Took'}</td><td>${esc(x.desc)}</td><td>${rs(x.amt)}</td></tr>`), 'No owner entries in this period.')}</div>
  ${IP == 'm' ? '' : `<div><h4>Month-wise Summary</h4>${TB(['Month', 'Collected', 'Admission', 'Salaries', 'Expenses', 'Net (with owner put in)'], mrows, 'No activity in this period.')}</div>`}</div>
+ ${IP == 'm' ? closedBlock(CM) : ''}
  <div class="sg"><div>Accountant</div><div>Principal</div></div><div class="ft">Computer generated report - ${INST}</div></div></div>`;
             $('#gl').innerHTML = `<p>Institute expenses in this period: <b>${rs(gxs)}</b></p>` + TB(['Date', 'Category', 'Description', 'Amount', ''], gx.map(x => `<tr><td>${x.date}</td><td>${esc(x.cat)}</td><td>${esc(x.desc)}</td><td>${rs(x.amt)}</td><td>${canMod() ? `<button class="btn s" onclick="delG(${x.id})">Delete</button>` : ''}</td></tr>`), 'No institute-level expenses in this period.');
             $('#ol').innerHTML = `<p>Owner put in: <b>${rs(oIn)}</b> | Owner took: <b>${rs(oOut)}</b> | Net (put in - took): <b>${rs(oIn - oOut)}</b></p>` + TB(['Date', 'Type', 'Description', 'Amount', ''], ow.map(x => `<tr><td>${x.date}</td><td>${x.type == 'in' ? 'Put in' : 'Took'}</td><td>${esc(x.desc)}</td><td>${rs(x.amt)}</td><td>${canMod() ? `<button class="btn s" onclick="delO(${x.id})">Delete</button>` : ''}</td></tr>`), 'No owner entries in this period.')
@@ -1437,7 +1521,7 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
                 const d = root.depts[k], V = dv(k), byId = {}; d.s.forEach(s => byId[s.id] = s);
                 const sts = d.s.filter(s => XP == 'a' || live(s, CM));
                 sts.forEach(s => o.st.push([...V, xid(k, s), s.name, s.father || '', String(s.phone || ''), s.course || '', bl(s.batch), +s.fee || 0, +s.adm || 0, s.date, s.addr || '']));
-                d.f.filter(f => xin(f.month)).sort((a, b) => xd(a.date, b.date)).forEach(f => { const s = byId[f.sid]; o.fe.push([...V, String(f.id).slice(-6), f.date, s ? xid(k, s) : '-', s ? s.name : '(deleted)', s ? s.course || '' : '', s ? bl(s.batch) : '', mn(f.month), f.mode || '', +f.amt || 0]) });
+                d.f.filter(f => xin(fdm(f))).sort((a, b) => xd(a.date, b.date)).forEach(f => { const s = byId[f.sid]; o.fe.push([...V, String(f.id).slice(-6), f.date, s ? xid(k, s) : '-', s ? s.name : '(deleted)', s ? s.course || '' : '', s ? bl(s.batch) : '', mn(f.month), f.mode || '', +f.amt || 0]) });
                 const paid = d.f.reduce((o, f) => { const k = f.sid + '|' + f.month; o[k] = (o[k] || 0) + (+f.amt || 0); return o }, {});
                 sts.forEach(s => {
                     const a = s.date.slice(0, 7), ms = []; if (XP == 'm') ms.push(CM); else for (let m = a, n = 0; m <= cap && n < 60; m = mAdd(m, 1), n++) ms.push(m);
@@ -1447,11 +1531,11 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
                 Object.keys(d.a).sort().forEach(key => { const [dt, b] = key.split('|'); if (XP == 'm' && !dt.startsWith(CM)) return; for (const i in d.a[key]) { const s = byId[i], v = d.a[key][i]; if (!s || !SL[v]) continue; o.at.push([...V, dt, bl(b), xid(k, s), s.name, s.course || '', SL[v]]); (cnt[i] = cnt[i] || { P: 0, A: 0, L: 0 })[v]++ } });
                 sts.forEach(s => { const c = cnt[s.id] || { P: 0, A: 0, L: 0 }, t = c.P + c.A + c.L; o.as.push([...V, xid(k, s), s.name, s.course || '', bl(s.batch), c.P, c.A, c.L, t, t ? Math.round(c.P * 100 / t) : 0]) });
                 d.t.filter(t => XP == 'a' || !t.jd || t.jd.slice(0, 7) <= CM).forEach(t => o.te.push([...V, t.name, t.role || '', t.q || '', String(t.phone || ''), t.jd || '', +t.sal || 0, (t.bt || []).map(bl).join(', '), payLbl(t)]));
-                d.p.filter(p => xin(p.month)).sort((a, b) => xd(a.date, b.date)).forEach(p => { const t = d.t.find(x => x.id == p.tid); o.sa.push([...V, p.date, t ? t.name : '(deleted)', mn(p.month), pKind(p) || '-', +p.amt || 0]) });
+                d.p.filter(p => xin(pdm(p))).sort((a, b) => xd(a.date, b.date)).forEach(p => { const t = d.t.find(x => x.id == p.tid); o.sa.push([...V, p.date, t ? t.name : '(deleted)', mn(p.month), pKind(p) || '-', +p.amt || 0]) });
                 const dx = d.x.filter(x => XP == 'a' || x.date.startsWith(CM)).sort((a, b) => xd(a.date, b.date)); dx.forEach(x => o.ex.push([...V, x.date, x.cat, x.desc, x.to || '', +x.amt || 0]));
-                const ms = new Set(); if (XP == 'm') ms.add(CM); else { d.s.forEach(s => ms.add(s.date.slice(0, 7))); d.f.forEach(f => ms.add(f.month)); d.p.forEach(p => ms.add(p.month)); d.x.forEach(x => ms.add(x.date.slice(0, 7))) }
-                [...ms].filter(Boolean).sort().forEach(m => { const col = sum(d.f.filter(f => f.month == m)), sal = sum(d.p.filter(p => p.month == m)), ex = sum(d.x.filter(x => x.date.startsWith(m))), ad = d.s.filter(s => s.adm && s.date.startsWith(m)).reduce((a, s) => a + +s.adm, 0); o.mo.push([...V, mn(m), d.s.filter(s => live(s, m)).length, col, ad, sal, ex, col - sal - ex]) });
-                const fc = sum(d.f.filter(f => xin(f.month))), sl = sum(d.p.filter(p => xin(p.month))), exs = sum(dx), adm = sts.filter(s => s.adm && (XP == 'a' || s.date.startsWith(CM))).reduce((a, s) => a + +s.adm, 0);
+                const ms = new Set(); if (XP == 'm') ms.add(CM); else { d.s.forEach(s => ms.add(s.date.slice(0, 7))); d.f.forEach(f => { ms.add(f.month); ms.add(fdm(f)) }); d.p.forEach(p => { ms.add(p.month); ms.add(pdm(p)) }); d.x.forEach(x => ms.add(x.date.slice(0, 7))) }
+                [...ms].filter(Boolean).sort().forEach(m => { const col = sum(d.f.filter(f => fdm(f) == m)), sal = sum(d.p.filter(p => pdm(p) == m)), ex = sum(d.x.filter(x => x.date.startsWith(m))), ad = d.s.filter(s => s.adm && s.date.startsWith(m)).reduce((a, s) => a + +s.adm, 0); o.mo.push([...V, mn(m), d.s.filter(s => live(s, m)).length, col, ad, sal, ex, col - sal - ex]) });
+                const fc = sum(d.f.filter(f => xin(fdm(f)))), sl = sum(d.p.filter(p => xin(pdm(p)))), exs = sum(dx), adm = sts.filter(s => s.adm && (XP == 'a' || s.date.startsWith(CM))).reduce((a, s) => a + +s.adm, 0);
                 o.ds.push([DEPTS[k], sts.length, fc, adm, sl, exs, fc - sl - exs])
             });
             const H = a => [...dh, ...a], sh = [], money = (...i) => i.map(x => x + o0);
@@ -1656,7 +1740,7 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
         let USER = '', ROLE = '', ver = {}, snap = {}, base = {}, Q = Promise.resolve(), busy = 0, dirty = false, tmr = null, retry = null, ck = null, ch = null;
         const isT = () => ROLE == 'teacher';
         const setSt = (t, bad) => { const e = $('#sst'); e.textContent = t; e.style.background = bad ? '#d62828' : '#111'; e.style.color = bad ? '#fff' : '#ffc300' };
-        const split = () => { const o = {}; DK.forEach(k => o[k] = root.depts[k]); o.inst = { gx: root.gx, ow: root.ow }; return o };
+        const split = () => { const o = {}; DK.forEach(k => o[k] = root.depts[k]); o.inst = { gx: root.gx, ow: root.ow, cl: root.cl || {} }; return o };
         const clone = x => JSON.parse(J(x === undefined ? {} : x));
         function save() {
             try { localStorage.setItem('cms_ui', J({ cur: root.cur, cm: root.cm })) } catch (e) { }
@@ -1665,7 +1749,7 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
         function commit() { dirty = false; busy++; Q = Q.then(() => isT() ? flushT() : flushA()).catch(() => { }).finally(() => busy--) }
         function fail() { setSt('NOT SAVED - check internet', true); clearTimeout(retry); retry = setTimeout(save, 8000) }
         /* 3-way merge so two people saving different things at the same time never lose data */
-        const DEEP = new Set(['a', 'ta', 'rp', 'tests']), isO = x => x && typeof x == 'object' && !Array.isArray(x);
+        const DEEP = new Set(['a', 'ta', 'rp', 'tests', 'cl']), isO = x => x && typeof x == 'object' && !Array.isArray(x);
         function merge3(b, l, s, deep) {
             const out = {}, ks = new Set([...Object.keys(b || {}), ...Object.keys(l || {}), ...Object.keys(s || {})]);
             for (const k of ks) {
@@ -1678,7 +1762,7 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
         async function mergeIn(k) {
             const { data, error } = await sb.from('app_data').select('value,version').eq('key', k).single(); if (error) throw error;
             const m = merge3(base[k] || {}, split()[k], data.value || {}); if (!m) return false;
-            if (k == 'inst') { root.gx = m.gx || []; root.ow = m.ow || [] } else root.depts[k] = m;
+            if (k == 'inst') { root.gx = m.gx || []; root.ow = m.ow || []; root.cl = m.cl || {} } else root.depts[k] = m;
             ver[k] = data.version; base[k] = clone(data.value); norm(); return true
         }
         async function flushA() {
@@ -1712,8 +1796,8 @@ ${dues.map(x => `<label style="display:flex;justify-content:space-between;align-
         }
         async function pullA() {
             const { data, error } = await sb.from('app_data').select('key,value,version'); if (error) throw error;
-            const r = { cur: root.cur, cm: root.cm, gx: [], ow: [], depts: {} };
-            data.forEach(x => { ver[x.key] = x.version; if (x.key == 'inst') { r.gx = (x.value || {}).gx || []; r.ow = (x.value || {}).ow || [] } else r.depts[x.key] = x.value || {} });
+            const r = { cur: root.cur, cm: root.cm, gx: [], ow: [], cl: {}, depts: {} };
+            data.forEach(x => { ver[x.key] = x.version; if (x.key == 'inst') { r.gx = (x.value || {}).gx || []; r.ow = (x.value || {}).ow || []; r.cl = (x.value || {}).cl || {} } else r.depts[x.key] = x.value || {} });
             root = r; norm(); const sp = split(); KEYS.forEach(k => { snap[k] = J(sp[k]); base[k] = JSON.parse(snap[k]) })
         }
         async function pullT() {
@@ -14260,7 +14344,7 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
     const _fill = window.fillF;
     window.fillF = function () {
         _fill(); const h = $q('#fh'); if (!h) return; const s = stu($q('#fs').value); if (!s) { h.innerHTML = ''; return }
-        const p = allPend(s); h.innerHTML = p.length ? `<small style="color:var(--mut)">Pending months of this student - click to collect:</small><br>` + p.map(x => `<button type="button" class="btn ${x.m == $q('#fm').value ? 'y' : 'k'} s" style="margin:3px 4px 0 0" onclick="$('#fm').value='${x.m}';fillF()">${mn(x.m)} - ${rs(x.o)}</button>`).join('') : '<small style="color:var(--mut)">No pending fee for this student.</small>'
+        const p = allPend(s); h.innerHTML = p.length ? `<small style="color:var(--mut)">Pending months of this student - click a month to collect it (the money counts in the month you receive it, and that month's pending goes down):</small><br>` + p.map(x => `<button type="button" class="btn ${x.m == $q('#fm').value ? 'y' : 'k'} s" style="margin:3px 4px 0 0" onclick="$('#fm').value='${x.m}';fillF()">${mn(x.m)} - ${rs(x.o)}</button>`).join('') : '<small style="color:var(--mut)">No pending fee for this student.</small>'
     };
 
     /* ---------- RECEIPT with admission fee ---------- */
@@ -14385,7 +14469,7 @@ ${adm ? `<table>${L('Fee Paid Now', rs(f.amt))}${L('Admission Fee', rs(adm))}</t
         });
         Bq.sort((a, b) => String(b.p.date).localeCompare(String(a.p.date)));
         const dh = multi ? ['Department'] : [];
-        return `<h4>Teacher Salary Details</h4><div class="sum"><div><b>${rs(sE)}</b><span>Salary earned (period)</span></div><div><b>${rs(sP)}</b><span>Paid for these months</span></div><div><b>${rs(sV)}</b><span>Previous-month salary paid in this period</span></div><div><b>${rs(sD)}</b><span>Salary still pending</span></div></div>
+        return `<h4>Teacher Salary Details</h4><div class="sum"><div><b>${rs(sE)}</b><span>Salary earned (period)</span></div><div><b>${rs(sP)}</b><span>Paid for these months (any payment date)</span></div><div><b>${rs(sV)}</b><span>Previous-month salary paid in this period</span></div><div><b>${rs(sD)}</b><span>Salary still pending</span></div></div>
 <div class="two"><div><h4>Salary of this period - teacher wise</h4>${TB([...dh, 'Teacher', 'Pay', 'Earned', 'Paid', 'Remaining'], A, 'No salary in this period.')}</div>
 <div><h4>Previous-month salary paid (cleared) in this period</h4>${TB([...dh, 'Teacher', 'Salary Month', 'Paid On', 'Amount'], Bq.map(x => `<tr>${multi ? `<td>${DEPTS[x.k]}</td>` : ''}<td>${esc(x.t.name)}</td><td>${mn(x.p.month)}</td><td>${x.p.date}</td><td>${rs(x.p.amt)}</td></tr>`), 'No previous-month salary was paid in this period.')}</div></div>
 <h4>Salary still pending (till ${mn(end)})</h4>${TB([...dh, 'Teacher', 'Pending Months', 'Total'], C, 'No salary is pending.')}`
@@ -15105,6 +15189,7 @@ ${hist ? '<h4>Pay history</h4>' + TB(['From', 'Pay', 'Note'], [hist]) : ''}</div
     };
     window.delFull = id => {
         if (!canMod()) return deny(); const s = stu(id); if (!s) return;
+        if (db.f.some(f => f.sid == id && isMClosed(fdm(f))) || (+s.adm > 0 && isMClosed(s.date.slice(0, 7)))) return alert(s.name + ' has fee / admission records in a CLOSED month, so he cannot be deleted completely.\nUse the Left button instead.');
         if (!confirm('DELETE ' + s.name + ' completely?\n\nUse this only for a wrong entry. All his fee and attendance records will be erased from every month.\nIf he simply left the institute, use the Left button instead.')) return;
         db.s = db.s.filter(x => x.id != id); db.f = db.f.filter(f => f.sid != id); for (const k in db.a) delete db.a[k][id]; save(); listS()
     };
